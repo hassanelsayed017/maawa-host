@@ -623,11 +623,61 @@ class App:
         except TgError:
             self.tg.send(chat_id, message)
 
+    # ---------- بذور من الريبو ----------
+    # ملفات البوت اللي بنسيبها في مكانها جوه مجلد البوت (حالة، لوج، شغل مؤقت)
+    KEEP_IN_BOT_DIR = {"state.json", "logs", "work", "tmp", ".venv"}
+
+    def seed_from_repo(self) -> tuple[list[str], list[str]]:
+        """يقرا مجلد bots/ في الريبو، ينسخ كود كل بوت لمكانه، ويسجّله محفوظ وشغال."""
+        seeded: list[str] = []
+        failed: list[str] = []
+        repo_bots = self.cfg.root / "bots"
+        if not repo_bots.is_dir():
+            return seeded, failed
+        for src in sorted(repo_bots.iterdir()):
+            if not src.is_dir() or src.name.startswith("."):
+                continue
+            try:
+                runtime_name, entry = runtimes.detect(src)
+                if not entry or not runtime_name:
+                    failed.append(f"{src.name}: مفيش ملف تشغيل معروف جوه bots/{src.name}")
+                    continue
+                slug = slugify(src.name) or src.name.lower()
+                self._sync_bot_dir(src, self.cfg.bots_dir / slug)
+                bot = self.store.find(slug)
+                if bot is None:
+                    bot_id = self.store.add_bot(slug, src.name, entry, runtime_name, self.cfg.owner_id)
+                else:
+                    bot_id = int(bot["id"])
+                    self.store.update_bot(bot_id, entry=entry, runtime=runtime_name)
+                self.store.update_bot(bot_id, desired="running", crash_count=0, last_error=None)
+                seeded.append(slug)
+            except Exception as exc:  # noqa: BLE001 — بوت واحد مايوقّعش الباقي
+                failed.append(f"{src.name}: {exc}")
+        return seeded, failed
+
+    def _sync_bot_dir(self, src: Path, dest: Path) -> None:
+        """ينسخ كود البوت من الريبو لمجلده، ويسيب حالته القديمة زي ما هي."""
+        dest.mkdir(parents=True, exist_ok=True)
+        for item in src.iterdir():
+            if item.name in self.KEEP_IN_BOT_DIR:
+                continue
+            target = dest / item.name
+            if item.is_dir():
+                shutil.copytree(item, target, dirs_exist_ok=True)
+            else:
+                shutil.copy2(item, target)
+
     # ---------- الحلقة الرئيسية ----------
     def request_stop(self, *_args) -> None:
         self._stop.set()
 
     def run(self) -> int:
+        seeded, failed = self.seed_from_repo()
+        if seeded:
+            print(f"[maawa] بذور من الريبو: {', '.join(seeded)}", flush=True)
+        if failed:
+            print(f"[maawa] بذور فشلت: {failed}", flush=True)
         self.manager.start_all()
         self.manager.start_supervisor()
         try:
@@ -639,6 +689,10 @@ class App:
 
         count = self.manager.alive_count()
         note = f"✅ مأوى اشتغل.\nبوتات شغالة: {count} من {self.cfg.max_running}.\n/host للتفاصيل."
+        if seeded:
+            note += "\n\nمن مجلد bots/: " + "، ".join(seeded)
+        if failed:
+            note += "\n\n⚠️ بوتات ما قامتش:\n" + "\n".join(f"• {f}" for f in failed)
         try:
             self.tg.send(self.owner_id, note)
         except TgError as exc:

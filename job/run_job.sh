@@ -20,10 +20,10 @@ count_runs() {  # $1 = status (in_progress / queued)
 declare -A PIDS=()
 
 svc_supervisor() { cd "$ROOT" && exec python3 run.py; }
-svc_montage()    { cd "$ROOT/montage" && exec bash start.sh; }
 
+# الخدمة الوحيدة اللي بتقوم هنا هي المشرف. البوتات اللي في bots/ بيقوموا جواه
+# وبيتحسبوا في عدّاد /host، وكل واحد بيتابع لوحده.
 SERVICES=(supervisor)
-[ -f "$ROOT/montage/start.sh" ] && SERVICES+=(montage)
 
 start_service() {
   local name="$1"
@@ -81,13 +81,12 @@ run)
     exit 1
   fi
   umask 077
-  printf 'MAAWA_TG_TOKEN=%s\nMAAWA_OWNER_ID=%s\n' "$MAAWA_TG_TOKEN" "$MAAWA_OWNER_ID" > "$ROOT/.env"
-
-  if [ -f "$ROOT/montage/requirements.txt" ]; then
-    say "بتثبيت متطلبات مونتاج"
-    python3 -m pip install --quiet --disable-pip-version-check -r "$ROOT/montage/requirements.txt" \
-      || say "تحذير: تثبيت المتطلبات فشل — مونتاج ممكن ما يقدرش يقوم"
-  fi
+  {
+    printf 'MAAWA_TG_TOKEN=%s\n' "$MAAWA_TG_TOKEN"
+    printf 'MAAWA_OWNER_ID=%s\n' "$MAAWA_OWNER_ID"
+    # البوتات هنا بتحتاج مساحة أكتر من 384 ميجا (ffmpeg بيشتغل جوه العملية)
+    printf 'MAAWA_MEM_LIMIT_MB=1024\nMAAWA_FILE_LIMIT_MB=256\n'
+  } > "$ROOT/.env"
 
   for name in "${SERVICES[@]}"; do start_service "$name"; done
 
@@ -124,8 +123,8 @@ run)
 
   say "بحفظ الحالة"
   tar -czf "$ROOT/state.tar.gz" -C "$ROOT" \
-      --exclude='montage/work' --exclude='data/tmp' \
-      data montage/state.json montage/logs 2>/dev/null \
+      --exclude='data/tmp' --exclude='*/work' --exclude='*/tmp' \
+      data 2>/dev/null \
     || tar -czf "$ROOT/state.tar.gz" -C "$ROOT" data
   say "حجم الحالة: $(du -h "$ROOT/state.tar.gz" | cut -f1)"
   ;;
