@@ -177,7 +177,10 @@ def human_size(n):
         n /= 1024.0
 
 
+# -threads 4: x264 بيتختار عدد خيوط = عدد أنوية المضيف (48 هنا)، و1080p بيفشل
+# على السيرفر الصغير ده (libx264: Generic error in an external library).
 V_OUT = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+         "-threads", "4",
          "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
 A_OUT = ["-c:a", "aac", "-b:a", "128k", "-ar", "44100"]
 
