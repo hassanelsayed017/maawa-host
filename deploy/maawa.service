@@ -1,0 +1,21 @@
+[Unit]
+Description=Maawa - Telegram hosting supervisor for Python bots
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# غيّر المسار لو حطيت المشروع في مكان تاني
+WorkingDirectory=/opt/maawa
+ExecStart=/usr/bin/python3 /opt/maawa/run.py
+EnvironmentFile=/opt/maawa/.env
+Restart=always
+RestartSec=5
+# مأوى نفسه لازم يفضل عايش، والبوتات التابعة ليه بتتقفل معاه بأمان
+KillMode=mixed
+TimeoutStopSec=20
+User=maawa
+Group=maawa
+
+[Install]
+WantedBy=multi-user.target

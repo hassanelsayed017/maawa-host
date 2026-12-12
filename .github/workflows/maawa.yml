@@ -1,0 +1,68 @@
+name: maawa
+
+on:
+  workflow_dispatch:
+    inputs:
+      handoff:
+        description: "النسخة اللي قبلها هي اللي بعتتها"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "*/30 * * * *"
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  maawa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: هل فيه نسخة شغالة؟
+        id: guard
+        if: ${{ !inputs.handoff }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          out=$(bash job/run_job.sh guard)
+          echo "$out"
+          if [ "$out" = "skip" ]; then
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: رجّع الحالة
+        if: steps.guard.outputs.skip != '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: state.tar.gz
+          key: maawa-state-${{ github.run_id }}
+          restore-keys: |
+            maawa-state-
+
+      - name: شغّل مأوى
+        if: steps.guard.outputs.skip != '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAAWA_TG_TOKEN: ${{ secrets.MAAWA_TG_TOKEN }}
+          MAAWA_OWNER_ID: ${{ secrets.MAAWA_OWNER_ID }}
+          HANDOFF: ${{ inputs.handoff }}
+          RUN_SECONDS: "19800"
+        run: bash job/run_job.sh run
+
+      - name: احفظ الحالة
+        if: always() && steps.guard.outputs.skip != '1'
+        uses: actions/cache/save@v4
+        with:
+          path: state.tar.gz
+          key: maawa-state-${{ github.run_id }}
+
+      - name: سلّم للنسخة اللي بعدها
+        if: always() && steps.guard.outputs.skip != '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash job/run_job.sh handoff
