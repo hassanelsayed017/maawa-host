@@ -1,0 +1,6 @@
+.env
+data/
+state.tar.gz
+maawa.out
+__pycache__/
+*.pyc
