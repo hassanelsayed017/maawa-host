@@ -116,6 +116,13 @@ run)
   say "الوقت خلص — بقفل الخدمات"
   stop_services
 
+  # البوتات اللي جوه bots/ بتكتب في data/bots/<slug>/bot.log — نطلّع آخر سطورها في اللوج كمان
+  for d in "$ROOT"/data/bots/*/; do
+    [ -f "$d/bot.log" ] || continue
+    say "--- ${d#"$ROOT"/}bot.log"
+    tail -n 6 "$d/bot.log" 2>/dev/null || true
+  done
+
   for name in "${SERVICES[@]}"; do
     say "--- آخر سطور $name.out"
     tail -n 15 "$ROOT/$name.out" 2>/dev/null || true
