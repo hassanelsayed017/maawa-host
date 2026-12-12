@@ -51,7 +51,7 @@ jobs:
           MAAWA_TG_TOKEN: ${{ secrets.MAAWA_TG_TOKEN }}
           MAAWA_OWNER_ID: ${{ secrets.MAAWA_OWNER_ID }}
           HANDOFF: ${{ inputs.handoff }}
-          RUN_SECONDS: "19800"
+          RUN_SECONDS: ${{ vars.MAAWA_RUN_SECONDS || '19800' }}
         run: bash job/run_job.sh run
 
       - name: احفظ الحالة
