@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Montage bot: ffmpeg work over a Telegram reply keyboard."""
+"""Montage bot: ffmpeg work over a Telegram reply keyboard.
+
+كل عملية بتشتغل على صوت أو فيديو: لو الملف صوت والعملية محتاجة صورة بنقول له،
+ولو العملية صوتية والملف فيديو بنطلع الصوت منه.
+"""
 import json
 import os
 import queue
 import re
-import shutil
-import sys
 import threading
 import time
 import traceback
+from urllib.parse import urlparse
 
 import requests
 
@@ -17,14 +20,24 @@ import montage as M
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 TOKEN = (os.environ.get("MONTAGE_TOKEN") or open(os.path.join(BASE, "token.txt")).read()).strip()
-API = os.environ.get("MONTAGE_API", "https://api.telegram.org/bot%s/") % TOKEN
-FILE_API = os.environ.get("MONTAGE_FILE_API", "https://api.telegram.org/file/bot%s/") % TOKEN
+API = os.environ.get("MONTAGE_API") or "https://api.telegram.org/bot%s/" % TOKEN
+FILE_API = os.environ.get("MONTAGE_FILE_API") or "https://api.telegram.org/file/bot%s/" % TOKEN
+if "%s" in API:
+    API = API % TOKEN
+if "%s" in FILE_API:
+    FILE_API = FILE_API % TOKEN
 WORK = os.path.join(BASE, "work")
 LOGS = os.path.join(BASE, "logs")
 STATE_FILE = os.path.join(BASE, "state.json")
 HEARTBEAT = os.path.join(LOGS, "heartbeat")
-MAX_IN = 20 * 1024 * 1024       # Bot API getFile limit
-MAX_OUT = 49 * 1024 * 1024      # Bot API upload limit
+MAX_IN = 20 * 1024 * 1024       # حد تيليجرام للتنزيل (getFile)
+MAX_OUT = 49 * 1024 * 1024      # حد الرفع على تيليجرام
+LINK_MAX = 1024 * 1024 * 1024   # حد أنا حاطه للسيرفر (مش حد تيليجرام)
+
+VID_EXT = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".flv", ".ts", ".3gp", ".mpg", ".mpeg")
+AUD_EXT = (".mp3", ".m4a", ".wav", ".aac", ".ogg", ".opus", ".flac", ".amr", ".wma", ".aiff")
+IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+SUB_EXT = (".srt", ".vtt", ".ass", ".ssa")
 
 os.makedirs(WORK, exist_ok=True)
 os.makedirs(LOGS, exist_ok=True)
@@ -32,6 +45,8 @@ os.makedirs(LOGS, exist_ok=True)
 B = {
     "cut": "✂️ قص مقطع",
     "join": "🔗 دمج ملفات",
+    "join_video": "🎬 دمج فيديو",
+    "join_audio": "🔊 دمج صوت",
     "replace": "🎵 استبدال الصوت",
     "mix": "🎚️ خلط صوت",
     "extract": "🎧 استخراج الصوت",
@@ -40,6 +55,17 @@ B = {
     "speed": "⏩ تغيير السرعة",
     "vertical": "📱 نسخة 9:16",
     "title": "🏷️ كارت عنوان",
+    "dup": "🔁 كشف التكرار",
+    "append": "➕ صوت في الآخر",
+    "subs": "💬 ترجمة على الفيديو",
+    "mute": "🔇 كتم الصوت",
+    "loud": "🔊 ضبط مستوى الصوت",
+    "frame": "🖼️ صورة من الفيديو",
+    "resize": "📐 جودة الفيديو",
+    "rotate": "🔃 تدوير الفيديو",
+    "image_audio": "🎞️ صورة + صوت = فيديو",
+    "info": "📋 معلومات الملف",
+    "link": "🌐 تحميل من لينك",
     "help": "❓ مساعدة",
     "cancel": "❌ إلغاء",
 }
@@ -48,22 +74,31 @@ LABEL_TO_KEY = {v: k for k, v in B.items()}
 KEYBOARD = {
     "keyboard": [
         [{"text": B["cut"]}, {"text": B["join"]}],
+        [{"text": B["join_video"]}, {"text": B["join_audio"]}],
         [{"text": B["replace"]}, {"text": B["mix"]}],
         [{"text": B["extract"]}, {"text": B["convert"]}],
         [{"text": B["compress"]}, {"text": B["speed"]}],
         [{"text": B["vertical"]}, {"text": B["title"]}],
-        [{"text": B["help"]}, {"text": B["cancel"]}],
+        [{"text": B["dup"]}, {"text": B["append"]}],
+        [{"text": B["subs"]}, {"text": B["mute"]}],
+        [{"text": B["loud"]}, {"text": B["frame"]}],
+        [{"text": B["resize"]}, {"text": B["rotate"]}],
+        [{"text": B["image_audio"]}, {"text": B["info"]}],
+        [{"text": B["link"]}, {"text": B["help"]}],
+        [{"text": B["cancel"]}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
-    "input_field_placeholder": "ابعت ملف، أو اختار من الأزرار تحت",
+    "input_field_placeholder": "ابعت ملف أو لينك، أو اختار من الأزرار تحت",
 }
 
 HELP = """أهلاً 👋
-ابعت فيديو أو صوت، وبعدين اختار العملية من الكيبورد:
+ابعت فيديو أو صوت (أو لينك)، وبعدين اختار العملية:
 
 ✂️ قص مقطع — تحدد من - إلى
-🔗 دمج ملفات — ابعته الملفات ورا بعض، وبعدين اضغط دمج
+🔗 دمج ملفات — الملفات ورا بعض، وبعدين اكتب: تمام
+🎬 دمج فيديو — تدمج فيديوهات على مقاس واحد
+🔊 دمج صوت — تطلع الصوت من أي ملفات وتلزقه ورا بعضه
 🎵 استبدال الصوت — بتحط صوت جديد مكان القديم
 🎚️ خلط صوت — الصوت الجديد يشتغل مع القديم
 🎧 استخراج الصوت — تحويل الفيديو لـ mp3
@@ -72,9 +107,22 @@ HELP = """أهلاً 👋
 ⏩ تغيير السرعة — تكتب ×2 أو ×0.5
 📱 نسخة 9:16 — ستوري/ريلز، خلفية ضبابية أو قص
 🏷️ كارت عنوان — عنوان يظهر أول 6 ثواني
+🔁 كشف التكرار — يلاقي مقطع الصوت اللي اتكرر ويشيل التاني
+➕ صوت في الآخر — يلزق مقطع صوت في آخر الفيديو بنفس المستوى
+💬 ترجمة على الفيديو — تحرق ملف srt على الصورة
+🔇 كتم الصوت — فيديو من غير صوت
+🔊 ضبط مستوى الصوت — يظبط الصوت على مستوى يوتيوب
+🖼️ صورة من الفيديو — صورة عند ثانية معينة
+📐 جودة الفيديو — 480 / 720 / 1080
+🔃 تدوير الفيديو — 90 / 180 / 270
+🎞️ صورة + صوت = فيديو — صورة ثابتة مع صوت
+📋 معلومات الملف — كل تفاصيل الملف
+🌐 تحميل من لينك — ابعت أي لينك وأنا هنزّله
 
 ❌ إلغاء يمسح الملفات اللي مستنية.
-الحد الأقصى للملف اللي بتبعته: 20 ميجا."""
+
+حد تيليجرام للبوت 20 ميجا في التنزيل (ده حد تيليجرام نفسه).
+لو ملفك أكبر: ارفعه على درايف أو أي لينك وابعتهولي هنا، وأنا هنزّله بنفسي."""
 
 S = {}
 LOCK = threading.Lock()
@@ -165,6 +213,10 @@ def send_file(chat_id, path, caption=""):
             data = {"chat_id": chat_id, "caption": caption, "title": name}
             r = requests.post(API + "sendAudio", data=data,
                               files={"audio": (name, fh)}, timeout=600).json()
+        elif ext in (".jpg", ".jpeg", ".png"):
+            data = {"chat_id": chat_id, "caption": caption}
+            r = requests.post(API + "sendPhoto", data=data,
+                              files={"photo": (name, fh)}, timeout=600).json()
         else:
             data = {"chat_id": chat_id, "caption": caption}
             r = requests.post(API + "sendDocument", data=data,
@@ -177,6 +229,13 @@ def send_file(chat_id, path, caption=""):
     return True
 
 
+def too_big_message():
+    return ("الملف أكبر من 20 ميجا، وتيليجرام بيمنع البوت ينزّله "
+            "(ده حد تيليجرام نفسه مش إعداد مني).\n"
+            "الحل: ارفعه على درايف أو أي لينك وابعتهولي هنا كلهينك، وأنا هنزّله بنفسي "
+            "وأشتغل عليه عادي.")
+
+
 def download(file_id, cid, suffix):
     d = call("getFile", file_id=file_id)
     if not d.get("ok"):
@@ -184,7 +243,7 @@ def download(file_id, cid, suffix):
     fp = d["result"]["file_path"]
     size = d["result"].get("file_size") or 0
     if size > MAX_IN:
-        return None, "الملف أكبر من 20 ميجا، وتليجرام بيمنع البوت ينزّله."
+        return None, too_big_message()
     url = FILE_API + fp
     ext = os.path.splitext(fp)[1] or suffix or ".bin"
     d_dir = os.path.join(WORK, str(cid))
@@ -198,8 +257,77 @@ def download(file_id, cid, suffix):
     return dest, None
 
 
-def describe(path):
+def download_url(url, cid):
+    """بينزّل أي لينك مباشر (درايف/أرشيف/أي حاجة) من غير حد الـ20 ميجا."""
+    d_dir = os.path.join(WORK, str(cid))
+    os.makedirs(d_dir, exist_ok=True)
+    name = os.path.basename(urlparse(url).path) or "link"
+    ext = os.path.splitext(name)[1].lower()
+    dest = os.path.join(d_dir, "url_%d%s" % (int(time.time()), ext if len(ext) <= 6 else ".bin"))
+    with requests.get(url, stream=True, timeout=60, allow_redirects=True,
+                      headers={"User-Agent": "Mozilla/5.0"}) as r:
+        r.raise_for_status()
+        ctype = (r.headers.get("Content-Type") or "").lower()
+        if ctype.startswith(("text/html", "application/xhtml")):
+            raise M.MontageError(
+                "اللينك ده صفحة ويب مش ملف. افتح الصفحة، نزّل الملف منها، "
+                "وابعتلي اللينك المباشر للملف نفسه.")
+        size = int(r.headers.get("Content-Length") or 0)
+        if size > LINK_MAX:
+            raise M.MontageError(
+                "الملف اللي في اللينك أكبر من %s. الحد ده أنا حاطه للسيرفر اللي "
+                "بيشتغل عليه البوت، مش حد تيليجرام. قسّمه أو ضغطه الأول."
+                % M.human_size(LINK_MAX))
+        got = 0
+        with open(dest, "wb") as f:
+            for chunk in r.iter_content(1 << 16):
+                got += len(chunk)
+                if got > LINK_MAX:
+                    raise M.MontageError("الملف أكبر من %s" % M.human_size(LINK_MAX))
+                f.write(chunk)
+    if got < 1024:
+        raise M.MontageError("اللينك رجّع حاجة فاضية — يمكن محتاج تسجيل دخول")
     try:
+        probe = M.info(dest)
+    except Exception:
+        probe = None
+    if not probe or not (probe["has_video"] or probe["has_audio"]):
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+        raise M.MontageError("نزّلت اللينك بس مش قادر أقراه كملف صوت أو فيديو. "
+                             "اتأكد إنه لينك مباشر للملف نفسه.")
+    return dest
+
+
+def kind_of(path, declared=None):
+    ext = os.path.splitext(path)[1].lower()
+    if ext in SUB_EXT:
+        return "subtitle"
+    if ext in IMG_EXT:
+        return "image"
+    if ext in VID_EXT:
+        return "video"
+    if ext in AUD_EXT:
+        return "audio"
+    if declared:
+        return declared
+    try:
+        i = M.info(path)
+        return "video" if i["has_video"] and i["duration"] > 0 else "audio"
+    except Exception:
+        return "file"
+
+
+def describe(path, kind=None):
+    kind = kind or kind_of(path)
+    try:
+        if kind == "subtitle":
+            return "ملف ترجمة (%d سطر)" % M.subtitle_cues(path)
+        if kind == "image":
+            i = M.info(path)
+            return "صورة %dx%d" % (i["width"], i["height"])
         i = M.info(path)
         bits = []
         if i["has_video"]:
@@ -230,6 +358,38 @@ def parse_number(text):
     return float(m.group(0))
 
 
+def pick_video(files):
+    return next((f for f in files if f["kind"] == "video"), None)
+
+
+def main_file(st):
+    """الملف اللي العملية هتشتغل عليه: أول فيديو، وإلا أول ملف."""
+    v = pick_video(st["files"])
+    if v:
+        return v["path"]
+    return st["files"][0]["path"] if st["files"] else None
+
+
+def out_ext(path):
+    try:
+        return ".mp4" if M.info(path)["has_video"] else ".mp3"
+    except Exception:
+        return ".mp4"
+
+
+def info_text(path):
+    i = M.info(path)
+    lines = ["📋 " + os.path.basename(path)]
+    if i["has_video"]:
+        lines.append("صورة: %dx%d — %s — %.0f فريم/ثانية"
+                     % (i["width"], i["height"], i["vcodec"], i["fps"]))
+    if i["has_audio"]:
+        lines.append("صوت: %s — %d قناة" % (i["acodec"], i["channels"]))
+    lines.append("المدة: " + M.fmt_time(i["duration"]))
+    lines.append("الحجم: " + M.human_size(os.path.getsize(path)))
+    return "\n".join(lines)
+
+
 def run_job(cid, action, params):
     st = chat_state(cid)
     files = [f["path"] for f in st["files"]]
@@ -238,44 +398,167 @@ def run_job(cid, action, params):
     stamp = int(time.time())
     out = None
     try:
+        if action == "link":
+            path = download_url(params["url"], cid)
+            kind = kind_of(path)
+            st["files"].append({"path": path, "kind": kind, "info": describe(path, kind)})
+            save_state()
+            send(cid, "نزّلت الملف: %s\nاختار العملية من الكيبورد 👇" % describe(path, kind))
+            return
+        if action == "info":
+            if not files:
+                raise M.MontageError("مفيش ملفات، ابعت ملف الأول")
+            send(cid, "\n".join(info_text(f) for f in files[:5]))
+            return
+        if action == "dup_find":
+            src = main_file(st)
+            if not src:
+                raise M.MontageError("مفيش ملفات، ابعت ملف الأول")
+            found = M.find_repeat(src)
+            if not found:
+                send(cid, "🔁 دوّرت في الصوت وملقيتش تكرار واضح. الملف زي ما هو.")
+                return
+            st = chat_state(cid)
+            st["pending"] = "dup_yes"
+            st["params"]["dup"] = {"src": src, "start2": found["start2"],
+                                   "length": found["length"]}
+            save_state()
+            send(cid, "🔁 لقيت مقطع متكرر:\n"
+                      "الأصلي: من %s لـ %s\n"
+                      "المكرر: من %s لـ %s\n"
+                      "هشيل %s من التاني (الفرق بينهم %s).\n"
+                      "أقصه؟ اكتب: اه أو لا"
+                 % (M.fmt_time(found["start1"]),
+                    M.fmt_time(found["start1"] + found["length"]),
+                    M.fmt_time(found["start2"]),
+                    M.fmt_time(found["start2"] + found["length"]),
+                    M.fmt_time(found["length"]),
+                    M.fmt_time(found["lag"])))
+            return
+        if not files:
+            raise M.MontageError("مفيش ملفات، ابعت ملف الأول")
+
         if action == "cut":
-            out = M.cut(files[0], params["start"], params["end"],
-                        os.path.join(outdir, "cut_%d.mp4" % stamp))
+            src = main_file(st)
+            out = M.cut(src, params["start"], params["end"],
+                        os.path.join(outdir, "cut_%d%s" % (stamp, out_ext(src))))
             caption = "✂️ مقصوص من %s إلى %s" % (M.fmt_time(params["start"]),
                                                  M.fmt_time(params["end"]))
         elif action == "join":
-            out = M.join(files, os.path.join(outdir, "join_%d.mp4" % stamp))
+            ext = ".mp4" if any(f["kind"] == "video" for f in st["files"]) else ".mp3"
+            out = M.join(files, os.path.join(outdir, "join_%d%s" % (stamp, ext)))
             caption = "🔗 مدموج: %d ملفات" % len(files)
+        elif action == "join_audio":
+            out = M.join_audio(files, os.path.join(outdir, "jaudio_%d.mp3" % stamp))
+            caption = "🔊 الصوت مدموج من %d ملفات" % len(files)
+        elif action == "join_video":
+            vids = [f["path"] for f in st["files"] if f["kind"] == "video"]
+            if not vids:
+                raise M.MontageError("دمج الفيديو محتاج ملف فيديو على الأقل. "
+                                     "لو عندك صوت بس، استخدم دمج صوت.")
+            out = M.join(vids, os.path.join(outdir, "jvideo_%d.mp4" % stamp))
+            caption = "🎬 مدموج: %d فيديو" % len(vids)
         elif action in ("replace", "mix"):
-            video = next((f for f in files if M.info(f)["has_video"]), None)
+            main = main_file(st)
             audio = params.get("audio")
-            if not video or not audio:
-                raise M.MontageError("محتاج فيديو وملف صوت")
-            out = M.replace_audio(video, audio,
-                                  os.path.join(outdir, "audio_%d.mp4" % stamp),
+            if not main or not audio:
+                raise M.MontageError("محتاج ملف وملف صوت")
+            out = M.replace_audio(main, audio,
+                                  os.path.join(outdir, "audio_%d%s" % (stamp, out_ext(main))),
                                   mix=(action == "mix"))
             caption = "🎚️ الصوت اتخلط مع الأصلي" if action == "mix" else "🎵 الصوت اتستبدل"
         elif action == "extract":
-            out = M.extract_audio(files[0], os.path.join(outdir, "audio_%d.mp3" % stamp))
+            out = M.extract_audio(main_file(st), os.path.join(outdir, "audio_%d.mp3" % stamp))
             caption = "🎧 الصوت مستخرج"
         elif action == "convert":
             tgt = params["target"]
-            out = M.convert(files[0], tgt, os.path.join(outdir, "conv_%d.%s" % (stamp, tgt)))
+            src = main_file(st)
+            out = M.convert(src, tgt, os.path.join(outdir, "conv_%d.%s" % (stamp, tgt)))
             caption = "🔄 اتحول إلى %s" % tgt
         elif action == "compress":
-            out = M.compress(files[0], params["mb"], os.path.join(outdir, "small_%d.mp4" % stamp))
+            src = main_file(st)
+            out = M.compress(src, params["mb"],
+                             os.path.join(outdir, "small_%d%s" % (stamp, out_ext(src))))
             caption = "📉 مضغوط لحجم %s ميجا" % params["mb"]
         elif action == "speed":
-            out = M.speed(files[0], params["factor"], os.path.join(outdir, "speed_%d.mp4" % stamp))
+            src = main_file(st)
+            out = M.speed(src, params["factor"],
+                          os.path.join(outdir, "speed_%d%s" % (stamp, out_ext(src))))
             caption = "⏩ السرعة ×%s" % params["factor"]
         elif action == "vertical":
-            out = M.vertical(files[0], os.path.join(outdir, "vert_%d.mp4" % stamp),
+            src = main_file(st)
+            if not M.info(src)["has_video"]:
+                raise M.MontageError("دي محتاجة فيديو، والملف ده صوت. "
+                                     "ابعت فيديو أو استخدم صورة + صوت = فيديو.")
+            out = M.vertical(src, os.path.join(outdir, "vert_%d.mp4" % stamp),
                              mode=params.get("mode", "blur"))
             caption = "📱 نسخة 9:16"
         elif action == "title":
-            out = M.title(files[0], params["title"], os.path.join(outdir, "title_%d.mp4" % stamp),
+            src = main_file(st)
+            if not M.info(src)["has_video"]:
+                raise M.MontageError("الكارت بيتحط على فيديو، والملف ده صوت. "
+                                     "ابعت فيديو أو استخدم صورة + صوت = فيديو.")
+            out = M.title(src, params["title"], os.path.join(outdir, "title_%d.mp4" % stamp),
                           subtitle=params.get("subtitle", ""))
             caption = "🏷️ كارت العنوان اتحط"
+        elif action == "dup_cut":
+            d = params["dup"]
+            ext = out_ext(d["src"])
+            out = M.cut_repeat(d["src"], d["start2"], d["length"],
+                               os.path.join(outdir, "dup_%d%s" % (stamp, ext)))
+            caption = "🔁 التكرار اتشال: %s اتقصوا" % M.fmt_time(d["length"])
+        elif action == "append":
+            main = main_file(st)
+            clip = params.get("audio")
+            if not main or not clip:
+                raise M.MontageError("محتاج ملف ومقطع صوت")
+            stats = {}
+            out = M.append_audio(main, clip,
+                                 os.path.join(outdir, "tail_%d%s" % (stamp, out_ext(main))),
+                                 stats=stats)
+            caption = "➕ الصوت اتضاف في الآخر"
+            g = stats.get("gain_db")
+            if g:
+                caption += " (اتظبط %+.1f ديسيبل عشان يبقى زي باقي الملف)" % g
+        elif action == "subs":
+            main = main_file(st)
+            srt = params.get("srt")
+            if not main or not srt:
+                raise M.MontageError("محتاج فيديو وملف ترجمة")
+            if not M.info(main)["has_video"]:
+                raise M.MontageError("الترجمة بتتحرق على فيديو، والملف ده صوت. "
+                                     "ابعت فيديو أو استخدم صورة + صوت = فيديو.")
+            out = M.burn_subs(main, srt, os.path.join(outdir, "subs_%d.mp4" % stamp))
+            caption = "💬 الترجمة اتحرقت على الفيديو"
+        elif action == "mute":
+            src = main_file(st)
+            out = M.mute(src, os.path.join(outdir, "mute_%d.mp4" % stamp))
+            caption = "🔇 الصوت اتكتم"
+        elif action == "loud":
+            src = main_file(st)
+            out = M.loudness(src, os.path.join(outdir, "loud_%d%s" % (stamp, out_ext(src))))
+            caption = "🔊 الصوت اتظبط على مستوى يوتيوب (-14 LUFS)"
+        elif action == "frame":
+            src = main_file(st)
+            out = M.frame_at(src, params["at"], os.path.join(outdir, "frame_%d.jpg" % stamp))
+            caption = "🖼️ صورة عند %s" % M.fmt_time(params["at"])
+        elif action == "resize":
+            src = main_file(st)
+            out = M.resize(src, os.path.join(outdir, "res_%d.mp4" % stamp),
+                           height=params["height"])
+            caption = "📐 الجودة بقت %dp" % params["height"]
+        elif action == "rotate":
+            src = main_file(st)
+            out = M.rotate(src, os.path.join(outdir, "rot_%d.mp4" % stamp),
+                           degrees=params["degrees"])
+            caption = "🔃 اتلف %d درجة" % params["degrees"]
+        elif action == "image_audio":
+            img = next((f["path"] for f in st["files"] if f["kind"] == "image"), None)
+            audio = params.get("audio")
+            if not img or not audio:
+                raise M.MontageError("محتاج صورة ومقطع صوت")
+            out = M.image_audio(img, audio, os.path.join(outdir, "ia_%d.mp4" % stamp))
+            caption = "🎞️ صورة + صوت بقت فيديو"
         else:
             raise M.MontageError("عملية غير معروفة")
         info = M.info(out)
@@ -308,21 +591,23 @@ def worker():
 
 
 def ask(cid, action, st):
-    """Prompt for the parameters an action needs, or start it now."""
+    """بيطلب المتغيرات اللي العملية محتاجاها، أو يبدأ على طول."""
     if action == "cut":
         st["pending"] = "cut"
         send(cid, "من - إلى؟ مثال: 0:10 - 0:45 أو 10-45 (بالثواني)")
-    elif action == "join":
+    elif action in ("join", "join_audio", "join_video"):
         if len(st["files"]) < 2:
-            st["pending"] = "join"
-            send(cid, "ابعت الملفات اللي عايز تدمجها، ملف ورا التاني، وبعدين اكتب: تمام")
+            st["pending"] = action
+            what = {"join": "الملفات", "join_audio": "الملفات (أي صوت أو فيديو)",
+                    "join_video": "الفيديوهات"}[action]
+            send(cid, "ابعت %s اللي عايز تدمجها، ملف ورا التاني، وبعدين اكتب: تمام" % what)
         else:
-            start(cid, "join", st, {})
+            start(cid, action, st, {})
     elif action in ("replace", "mix"):
-        videos = [f for f in st["files"] if f["kind"] == "video"]
+        main = main_file(st)
         audios = [f for f in st["files"] if f["kind"] == "audio"]
-        if not videos:
-            send(cid, "محتاج فيديو الأول. ابعته وبعدين اختار العملية تاني.")
+        if not main:
+            send(cid, "محتاج ملف الأول. ابعته وبعدين اختار العملية تاني.")
             return
         if audios:
             start(cid, action, st, {"audio": audios[-1]["path"]})
@@ -346,28 +631,101 @@ def ask(cid, action, st):
     elif action == "title":
         st["pending"] = "title"
         send(cid, "اكتب العنوان. لو عايز سطر تحتيه اكتب: العنوان | السطر التاني")
+    elif action == "dup":
+        start(cid, "dup_find", st, {})
+    elif action == "append":
+        main = main_file(st)
+        audios = [f for f in st["files"] if f["kind"] == "audio"]
+        if not main:
+            send(cid, "محتاج ملف الأول. ابعته وبعدين اختار العملية تاني.")
+            return
+        if audios:
+            start(cid, "append", st, {"audio": audios[-1]["path"]})
+        else:
+            st["pending"] = "audio_append"
+            send(cid, "ابعت المقطع الصوتي اللي عايزه في آخر الملف (mp3 / m4a / voice).")
+    elif action == "subs":
+        main = main_file(st)
+        subs = [f for f in st["files"] if f["kind"] == "subtitle"]
+        if not main:
+            send(cid, "محتاج فيديو الأول. ابعته وبعدين اختار العملية تاني.")
+            return
+        if subs:
+            start(cid, "subs", st, {"srt": subs[-1]["path"]})
+        else:
+            st["pending"] = "subs_file"
+            send(cid, "ابعت ملف الترجمة (srt) وأنا هحرقه على الصورة.")
+    elif action == "mute":
+        start(cid, "mute", st, {})
+    elif action == "loud":
+        start(cid, "loud", st, {})
+    elif action == "frame":
+        st["pending"] = "frame"
+        send(cid, "عند ثانية كام؟ مثال: 12 أو 1:05")
+    elif action == "resize":
+        st["pending"] = "resize"
+        send(cid, "الجودة؟ 480 أو 720 أو 1080")
+    elif action == "rotate":
+        st["pending"] = "rotate"
+        send(cid, "تلف كام درجة؟ 90 أو 180 أو 270")
+    elif action == "image_audio":
+        img = next((f for f in st["files"] if f["kind"] == "image"), None)
+        audios = [f for f in st["files"] if f["kind"] == "audio"]
+        if img and audios:
+            start(cid, "image_audio", st, {"audio": audios[-1]["path"]})
+        elif not img:
+            st["pending"] = "image_file"
+            send(cid, "ابعت الصورة اللي عايز الفيديو يبقى عليها.")
+        else:
+            st["pending"] = "audio_image"
+            send(cid, "ابعت الصوت اللي هيشتغل مع الصورة.")
+    elif action == "info":
+        start(cid, "info", st, {})
+    elif action == "link":
+        send(cid, "ابعت اللينك نفسه (http…) وأنا هنزّله.")
+    else:
+        send(cid, "اختار عملية من الأزرار.")
 
 
 def start(cid, action, st, params):
     st["pending"] = None
     save_state()
-    send(cid, "⏳ شغال على %s…" % B[action])
+    send(cid, "⏳ شغال على %s…" % B.get(action, action))
     JOBS.put((cid, action, params))
 
 
 def on_params(cid, text, st):
     pend = st["pending"]
     try:
-        if pend == "cut":
+        if pend == "dup_yes":
+            yes = text.strip().lower()
+            if yes in ("اه", "أيوه", "ايوه", "ايوة", "نعم", "تمام", "يلا", "قصه",
+                       "اقصه", "قص", "yes", "y", "ok"):
+                dup = st["params"].get("dup")
+                if not dup:
+                    st["pending"] = None
+                    save_state()
+                    send(cid, "مفيش حاجة مستنية تتقص.")
+                    return
+                start(cid, "dup_cut", st, {"dup": dup})
+            elif yes in ("لا", "لأ", "لاء", "مش", "سيبه", "no", "n"):
+                st["pending"] = None
+                st["params"].pop("dup", None)
+                save_state()
+                send(cid, "تمام، سيبته زي ما هو. الملف الأصلي مش اتغير.")
+            else:
+                send(cid, "اكتب: اه أو لا")
+        elif pend == "cut":
             a, b = parse_range(text)
             if b <= a:
                 raise M.MontageError("النهاية لازم تكون بعد البداية")
             start(cid, "cut", st, {"start": a, "end": b})
-        elif pend == "join":
-            if len(st["files"]) < 2:
+        elif pend in ("join", "join_audio", "join_video"):
+            need = 2
+            if len(st["files"]) < need:
                 send(cid, "لسه محتاج ملفين على الأقل. ابعتهّم.")
                 return
-            start(cid, "join", st, {})
+            start(cid, pend, st, {})
         elif pend == "convert":
             tgt = text.strip().lower().lstrip(".").split()[0] if text.strip() else ""
             if tgt not in M.TARGETS:
@@ -396,53 +754,90 @@ def on_params(cid, text, st):
                 return
             start(cid, "title", st, {"title": parts[0],
                                      "subtitle": parts[1] if len(parts) > 1 else ""})
+        elif pend == "frame":
+            at = M.parse_time(re.findall(r"\d+(?:[.,]\d+)?(?::\d+(?:[.,]\d+)?){0,2}",
+                                         text)[0])
+            start(cid, "frame", st, {"at": at})
+        elif pend == "resize":
+            h = int(parse_number(text))
+            if h not in (360, 480, 540, 720, 1080, 1440, 2160):
+                send(cid, "اختار 480 أو 720 أو 1080 (أو 360/1440/2160).")
+                return
+            start(cid, "resize", st, {"height": h})
+        elif pend == "rotate":
+            deg = int(parse_number(text))
+            if deg not in (90, 180, 270):
+                send(cid, "90 أو 180 أو 270 بس.")
+                return
+            start(cid, "rotate", st, {"degrees": deg})
         else:
             send(cid, "اختار عملية من الأزرار.")
     except M.MontageError as e:
         send(cid, str(e))
 
 
+def add_file(cid, st, path, kind, note=""):
+    st["files"].append({"path": path, "kind": kind, "info": describe(path, kind)})
+    save_state()
+    n = len(st["files"])
+    head = "استلمت: %s" % describe(path, kind)
+    if n == 1:
+        send(cid, head + "\nاختار العملية من الكيبورد 👇")
+    else:
+        send(cid, head + "\n(عندك %d ملفات مستنية — دمج بياخدهم كلهم بالترتيب)" % n)
+
+
 def on_file(cid, msg, st):
     if msg.get("video"):
-        f, kind, suffix = msg["video"], "video", ".mp4"
+        f, suffix = msg["video"], ".mp4"
     elif msg.get("video_note"):
-        f, kind, suffix = msg["video_note"], "video", ".mp4"
+        f, suffix = msg["video_note"], ".mp4"
     elif msg.get("audio"):
-        f, kind, suffix = msg["audio"], "audio", os.path.splitext(msg["audio"].get("file_name") or "")[1] or ".mp3"
+        f = msg["audio"]
+        suffix = os.path.splitext(msg["audio"].get("file_name") or "")[1] or ".mp3"
     elif msg.get("voice"):
-        f, kind, suffix = msg["voice"], "audio", ".ogg"
+        f, suffix = msg["voice"], ".ogg"
+    elif msg.get("photo"):
+        f, suffix = msg["photo"][-1], ".jpg"
     elif msg.get("document"):
         f = msg["document"]
-        name = (f.get("file_name") or "").lower()
-        kind = "video" if os.path.splitext(name)[1] in (".mp4", ".mov", ".mkv", ".webm", ".avi") else "audio"
-        suffix = os.path.splitext(name)[1] or ".bin"
+        suffix = os.path.splitext(f.get("file_name") or "")[1] or ".bin"
     else:
         return False
     size = f.get("file_size") or 0
     if size > MAX_IN:
-        send(cid, "الملف أكبر من 20 ميجا وتليجرام بيمنع البوت ينزّله. "
-                  "قسّمه أو ضغطه الأول على جهازك.")
+        send(cid, too_big_message())
         return True
     send(cid, "⏳ بنزّل الملف…")
     path, err = download(f["file_id"], cid, suffix)
     if err:
         send(cid, err)
         return True
-    st["files"].append({"path": path, "kind": kind, "info": describe(path)})
-    save_state()
-    n = len(st["files"])
-    head = "استلمت: %s" % describe(path)
-    if n == 1:
-        send(cid, head + "\nاختار العملية من الكيبورد 👇")
-    else:
-        send(cid, head + "\n(عندك %d ملفات مستنية — دمج بياخدهم كلهم بالترتيب)" % n)
+    kind = kind_of(path)
+    add_file(cid, st, path, kind)
     pend = st["pending"]
     if pend and pend.startswith("audio_"):
         action = pend.split("_", 1)[1]
         if kind == "audio":
             start(cid, action, st, {"audio": path})
         else:
-            send(cid, "ده فيديو مش صوت. ابعته صوت.")
+            send(cid, "ده مش ملف صوت. ابعته صوت.")
+    elif pend == "subs_file":
+        if kind == "subtitle":
+            start(cid, "subs", st, {"srt": path})
+        else:
+            send(cid, "ده مش ملف ترجمة. ابعت ملف بامتداد srt.")
+    elif pend == "image_file":
+        if kind == "image":
+            audios = [f for f in st["files"] if f["kind"] == "audio"]
+            if audios:
+                start(cid, "image_audio", st, {"audio": audios[-1]["path"]})
+            else:
+                st["pending"] = "audio_image"
+                save_state()
+                send(cid, "تمام، ابعت الصوت دلوقتي.")
+        else:
+            send(cid, "ده مش صورة. ابعتها صورة أو ملف jpg/png.")
     return True
 
 
@@ -453,7 +848,7 @@ def handle(msg):
     if on_file(cid, msg, st):
         return
     if not text:
-        send(cid, "ابعت فيديو أو صوت، أو اختار من الأزرار.")
+        send(cid, "ابعت فيديو أو صوت أو لينك، أو اختار من الأزرار.")
         return
     low = text.lower()
     if low in ("/start", "/help", B["help"]):
@@ -463,12 +858,16 @@ def handle(msg):
         clear_chat(cid)
         send(cid, "تم الإلغاء، الملفات اتمسحت. ابعت ملف جديد وقتما تحب.")
         return
+    if text.startswith(("http://", "https://")):
+        send(cid, "⏳ بنزّل اللينك…")
+        JOBS.put((cid, "link", {"url": text}))
+        return
     key = LABEL_TO_KEY.get(text)
     if key is None:
         if st["pending"]:
             on_params(cid, text, st)
         else:
-            send(cid, "مش فاهم. ابعت ملف أو اختار من الأزرار 👇")
+            send(cid, "مش فاهم. ابعت ملف أو لينك، أو اختار من الأزرار 👇")
         return
     if key in ("help",):
         send(cid, HELP)
@@ -476,6 +875,9 @@ def handle(msg):
     if key == "cancel":
         clear_chat(cid)
         send(cid, "تم الإلغاء.")
+        return
+    if key == "link":
+        send(cid, "ابعت اللينك نفسه (http…) وأنا هنزّله. مفيش حد للـ20 ميجا هنا.")
         return
     if not st["files"]:
         send(cid, "ابعت الملف الأول، وبعدين اختار العملية 👇")
@@ -486,6 +888,7 @@ def handle(msg):
 def main():
     load_state()
     threading.Thread(target=worker, daemon=True).start()
+    log("montage v4:", "كشف التكرار، صوت في الآخر، ترجمة، دمج صوت/فيديو، لينك")
     me = call("getMe")
     log("bot up:", json.dumps(me.get("result", {}), ensure_ascii=False))
     offset = None
