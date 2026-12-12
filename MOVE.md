@@ -89,7 +89,7 @@ docker run -d --name maawa --restart unless-stopped \
 docker logs -f maawa
 ```
 
-`run.py` is the foreground process, so the container lives and dies with Maawa. State is on `/data` (`MAAWA_DATA`), which is a volume; without a volume every restart starts empty. No cache, no Actions, nothing GitHub-specific in this path. The image installs ffmpeg and nodejs; PHP, Ruby, Go and Java are a commented `apt-get` line in the Dockerfile if a bot needs them.
+Railway rejects a Dockerfile `VOLUME` line, so the image does not declare one; attach the platform volume at `/data` instead (Railway) or pass `-v maawa-data:/data` (plain Docker). `run.py` is the foreground process, so the container lives and dies with Maawa. State is on `/data` (`MAAWA_DATA`), which is a volume; without a volume every restart starts empty. No cache, no Actions, nothing GitHub-specific in this path. The image installs ffmpeg and nodejs; PHP, Ruby, Go and Java are a commented `apt-get` line in the Dockerfile if a bot needs them.
 
 ## Why Actions is off
 

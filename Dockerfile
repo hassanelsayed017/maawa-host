@@ -32,7 +32,8 @@ ENV MAAWA_DATA=/data \
 RUN mkdir -p /data && useradd -r -m -u 10001 maawa && chown -R maawa:maawa /data /app
 USER maawa
 EXPOSE 8080
-VOLUME ["/data"]
+# VOLUME مقصودة مش موجودة: Railway بيرفضها (بيقول استخدم Railway Volumes).
+# على دوكر عادي: docker run -v maawa-data:/data ...
 
 # مأوى هو العملية الأساسية، في المقدمة، وبيموت مع الحاوية
 CMD ["python3", "run.py"]
