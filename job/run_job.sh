@@ -179,7 +179,7 @@ handoff)
   if gh workflow run "$WORKFLOW" -f handoff=true; then
     say "اتسلّمت"
   else
-    say "التسليم فشل — الـcron هيلقطها في أقرب نص ساعة"
+    say "التسليم فشل — مفيش نسخة جديدة هتقوم. الجهاز بيتغيّر، والمشرف هيقف مع نهاية النسخة دي."
   fi
   ;;
 esac

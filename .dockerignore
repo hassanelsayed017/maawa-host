@@ -1,0 +1,11 @@
+.git
+data
+.env
+state.tar.gz
+*.out
+__pycache__
+*.pyc
+bots/*/work
+bots/*/logs
+bots/*/state.json
+bots/*/.venv

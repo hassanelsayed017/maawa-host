@@ -47,6 +47,50 @@ journalctl -u maawa -f
 
 Maawa seeds `bots/` on every start, so a fresh host with the repo checked out and the three secrets set comes up with montage already running and counted.
 
+
+## Environment variables the host must supply
+
+Required:
+
+| Variable | What it is | Example |
+| --- | --- | --- |
+| `MAAWA_TG_TOKEN` | @MaawaHostBot token from BotFather | `123456789:AA...` |
+| `MAAWA_OWNER_ID` | the one Telegram user Maawa answers, everything else is refused | `8093344403` |
+| `MONTAGE_TOKEN` | @MontageEgBot token, read by `bots/montage/bot.py` from the environment | `987654321:AA...` |
+
+Optional, with the defaults Maawa uses if they are absent:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `MAAWA_DATA` | `/data` in the container, `./data` outside it | where the SQLite DB and every bot's folder live. Point it at the mounted volume |
+| `MAAWA_MAX_RUNNING` | `4` | how many bots may run at once |
+| `MAAWA_MAX_BOTS` | `20` | how many bots may be stored |
+| `MAAWA_MEM_LIMIT_MB` | `384` | memory cap per bot. **Set `1024` for montage**, it runs ffmpeg inside its own process |
+| `MAAWA_FILE_LIMIT_MB` | `64` | largest file a bot may write. `256` for montage |
+| `MAAWA_MAX_UPLOAD_MB` | `15` | largest file accepted from Telegram |
+| `MAAWA_LOG_MAX_BYTES` | `5242880` | log rotation size per bot |
+| `MAAWA_BACKOFF` | `10,30,60,120,300` | restart delays after a crash, then it stops |
+| `MAAWA_STABLE_SECONDS` | `300` | uptime that resets the crash counter |
+| `MAAWA_INSTALL_DEPS` | `1` | install a bot's requirements.txt / package.json on start |
+| `MAAWA_EXTRA_CHATS` | empty | extra chat ids allowed to command the bot |
+
+Per bot, what it needs beyond that:
+
+- `bots/montage/` — `MONTAGE_TOKEN`, and `ffmpeg` on PATH (its `imageio-ffmpeg` package also ships one as a fallback). Python deps `requests` and `imageio-ffmpeg`, both in the root `requirements.txt`. Its own state is `state.json`, `logs/` and `work/` inside its folder under `MAAWA_DATA`.
+
+## Container
+
+```bash
+docker build -t maawa .
+docker run -d --name maawa --restart unless-stopped \
+  -e MAAWA_TG_TOKEN=... -e MAAWA_OWNER_ID=8093344403 -e MONTAGE_TOKEN=... \
+  -e MAAWA_MEM_LIMIT_MB=1024 -e MAAWA_FILE_LIMIT_MB=256 \
+  -v maawa-data:/data maawa
+docker logs -f maawa
+```
+
+`run.py` is the foreground process, so the container lives and dies with Maawa. State is on `/data` (`MAAWA_DATA`), which is a volume; without a volume every restart starts empty. No cache, no Actions, nothing GitHub-specific in this path. The image installs ffmpeg and nodejs; PHP, Ruby, Go and Java are a commented `apt-get` line in the Dockerfile if a bot needs them.
+
 ## Why Actions is off
 
 Two reasons, both the owner's call:
