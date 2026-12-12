@@ -305,12 +305,65 @@ def test_subtitles(tmp):
     print("   فريم للعين: " + png)
 
 
+def test_duplicate_vfr(tmp):
+    """نفس القص لكن على فيديو معدل إطاراته مش ثابت (زي تصوير الموبايل).
+
+    ده اللي وقع على السيرفر: المقاطع المقصوصة بتفقد معدل الإطارات فـ xfade بيرفضها
+    ("inputs needs to be a constant frame rate; current rate of 1/0 is invalid").
+    """
+    base = melody(20.0, seed=5)
+    write_wav(os.path.join(tmp, "vfrbase.wav"), base)
+    write_wav(os.path.join(tmp, "vfrdup.wav"),
+              base[:12 * RATE] + base[4 * RATE:7 * RATE] + base[15 * RATE:])
+    src = os.path.join(tmp, "vfr.mp4")
+    ff(["-i", os.path.join(tmp, "vfrdup.wav"),
+        "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=20",
+        "-map", "1:v", "-map", "0:a",
+        "-vf", "setpts='(N/30+0.012*mod(N\\,5))/TB'", "-fps_mode", "passthrough",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-shortest", src])
+
+    found = M.find_repeat(src)
+    if not check("معدل غير ثابت: لقى التكرار", bool(found), "find_repeat رجّع None"):
+        return
+    print("   الفرق %.2f ثانية، الطول %.2f، النسخة التانية عند %.2f"
+          % (found["lag"], found["length"], found["start2"]))
+
+    out = M.cut_repeat(src, found["start2"], found["length"],
+                       os.path.join(tmp, "vfr_cut.mp4"))
+    info = M.out_info = M.info(out)
+    dur_in = M.info(src)["duration"]
+    removed = dur_in - info["duration"]
+    print("   المدة: %.2f -> %.2f (اتشال %.2f)" % (dur_in, info["duration"], removed))
+    check("معدل غير ثابت: القص اشتغل والمدة صح",
+          abs(removed - (found["length"] + 0.2)) <= 0.35, "%.2f" % removed)
+    check("معدل غير ثابت: الناتج فيه صورة وصوت",
+          info["has_video"] and info["has_audio"], str(info)[:60])
+
+    # معدل الإطارات لازم يبقى ثابت ورقم معقول، مش 1/0 ولا 1585/59
+    stream = next((x for x in M.probe(out).get("streams", [])
+                   if x.get("codec_type") == "video"), {})
+    afr = str(stream.get("avg_frame_rate") or "0/0")
+    num, _, den = afr.partition("/")
+    ok_fps = den == "1" and 5 <= float(num or 0) <= 120
+    print("   معدل الإطارات في الناتج: %s" % afr)
+    check("معدل غير ثابت: الناتج بمعدل إطارات ثابت", ok_fps, afr)
+
+    # ملف سليم يتقري من أوله لآخره من غير أي خطأ
+    p = subprocess.run([M.FFMPEG, "-v", "error", "-i", out, "-f", "null", "-"],
+                       capture_output=True, text=True)
+    check("معدل غير ثابت: الملف بيتفك بالكامل من غير أخطاء",
+          p.returncode == 0 and not (p.stderr or "").strip(),
+          "rc=%d %s" % (p.returncode, (p.stderr or "")[:120]))
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="montage-test-")
     print("مجلد الاختبار: " + tmp)
     print("ffmpeg: " + M.FFMPEG)
     test_duplicate(tmp)
     test_no_duplicate(tmp)
+    test_duplicate_vfr(tmp)
     test_append(tmp)
     test_subtitles(tmp)
     bad = [r for r in RESULTS if not r[1]]

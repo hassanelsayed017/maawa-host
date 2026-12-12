@@ -177,10 +177,7 @@ def human_size(n):
         n /= 1024.0
 
 
-# -threads 4: x264 بيتختار عدد خيوط = عدد أنوية المضيف (48 هنا)، و1080p بيفشل
-# على السيرفر الصغير ده (libx264: Generic error in an external library).
 V_OUT = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-         "-threads", "4",
          "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
 A_OUT = ["-c:a", "aac", "-b:a", "128k", "-ar", "44100"]
 
@@ -804,26 +801,29 @@ def cut_repeat(src, start2, length, out, fade=0.2):
         return out
 
     d = min(fade, max(0.06, a * 0.4), max(0.06, tail * 0.4))
+    # xfade بيرفض أي مصدر مش ثابت المعدل ("inputs needs to be a constant frame rate;
+    # current rate of 1/0 is invalid")، والمقاطع المقصوصة بتفقد معدلها، فبنثبّته بنفسنا.
+    fps = int(round(m["fps"])) if 5 <= (m["fps"] or 0) <= 120 else 30
 
     if has_v and has_a:
         graph = (
-            "[0:v]trim=start=0:end=%.3f,setpts=PTS-STARTPTS,setsar=1,format=yuv420p[v0];"
-            "[0:v]trim=start=%.3f:end=%.3f,setpts=PTS-STARTPTS,setsar=1,format=yuv420p[v1];"
+            "[0:v]trim=start=0:end=%.3f,setpts=PTS-STARTPTS,fps=%d,setsar=1,format=yuv420p[v0];"
+            "[0:v]trim=start=%.3f:end=%.3f,setpts=PTS-STARTPTS,fps=%d,setsar=1,format=yuv420p[v1];"
             "[v0][v1]xfade=transition=fade:duration=%.3f:offset=%.3f[v];"
             "[0:a]atrim=start=0:end=%.3f,asetpts=PTS-STARTPTS,aresample=44100,"
             "aformat=sample_fmts=fltp:channel_layouts=stereo[a0];"
             "[0:a]atrim=start=%.3f:end=%.3f,asetpts=PTS-STARTPTS,aresample=44100,"
             "aformat=sample_fmts=fltp:channel_layouts=stereo[a1];"
             "[a0][a1]acrossfade=d=%.3f:c1=tri:c2=tri[a]"
-            % (a, b, dur, d, a - d, a, b, dur, d))
+            % (a, fps, b, dur, fps, d, a - d, a, b, dur, d))
         run([FFMPEG, "-y", "-i", src, "-filter_complex", graph,
              "-map", "[v]", "-map", "[a]"] + V_OUT + A_OUT + [out])
     elif has_v:
         graph = (
-            "[0:v]trim=start=0:end=%.3f,setpts=PTS-STARTPTS,setsar=1,format=yuv420p[v0];"
-            "[0:v]trim=start=%.3f:end=%.3f,setpts=PTS-STARTPTS,setsar=1,format=yuv420p[v1];"
+            "[0:v]trim=start=0:end=%.3f,setpts=PTS-STARTPTS,fps=%d,setsar=1,format=yuv420p[v0];"
+            "[0:v]trim=start=%.3f:end=%.3f,setpts=PTS-STARTPTS,fps=%d,setsar=1,format=yuv420p[v1];"
             "[v0][v1]xfade=transition=fade:duration=%.3f:offset=%.3f[v]"
-            % (a, b, dur, d, a - d))
+            % (a, fps, b, dur, fps, d, a - d))
         run([FFMPEG, "-y", "-i", src, "-filter_complex", graph,
              "-map", "[v]"] + V_OUT + [out])
     else:
