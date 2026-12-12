@@ -46,17 +46,68 @@ stop_services() {
   for name in "${!PIDS[@]}"; do kill -KILL "${PIDS[$name]}" 2>/dev/null; done
 }
 
-case "$PHASE" in
-guard)
-  live=$(count_runs in_progress)
-  queued=$(count_runs queued)
-  if [ "${live:-0}" -gt 0 ] || [ "${queued:-0}" -gt 0 ]; then
-    say "فيه نسخة شغالة ($live) أو مستنية ($queued) — مش هنعمل نسخة تانية"
-    echo skip
+
+# ---------- القفل ----------
+# قفل حقيقي على السيرفر: إنشاء ref في الريبو عملية ذرّية، نسخة واحدة بس تنجح.
+# مفيش نسختين بيقروا نفس التوكن في نفس الوقت، حتى لو اتنين اتبعتوا ورا بعض.
+LOCK_REF="refs/heads/maawa-lock"
+API="https://api.github.com/repos/$REPO"
+
+api() {  # method path [body]
+  local method="$1" path="$2" body="${3:-}"
+  if [ -n "$body" ]; then
+    curl -sS -X "$method" -H "Authorization: Bearer $GH_TOKEN" \
+      -H "Accept: application/vnd.github+json" -d "$body" "$API$path" -w '\n%{http_code}'
   else
-    say "مفيش نسخة شغالة — نكمل"
-    echo go
+    curl -sS -X "$method" -H "Authorization: Bearer $GH_TOKEN" \
+      -H "Accept: application/vnd.github+json" "$API$path" -w '\n%{http_code}'
   fi
+}
+
+try_lock() {
+  local out code
+  out=$(api POST /git/refs "{\"ref\":\"$LOCK_REF\",\"sha\":\"$GITHUB_SHA\"}")
+  code=$(printf '%s' "$out" | tail -n1)
+  [ "$code" = "201" ]
+}
+
+lock_holder_running() {
+  local out
+  out=$(api GET "/actions/runs?status=in_progress&per_page=100")
+  printf '%s' "$out" | head -n -1 | \
+    python3 -c 'import json,sys; d=json.load(sys.stdin); print(len([r for r in d.get("workflow_runs",[]) if r["id"]!=int(sys.argv[1])]))' "${GITHUB_RUN_ID:-0}" 2>/dev/null || echo 1
+}
+
+take_lock() {
+  if try_lock; then echo locked; return; fi
+  # القفل موجود: لو مفيش نسخة شغالة، يبقى قفل قديم من نسخة اتقتلت — نمسحه وناخده
+  local live
+  live=$(lock_holder_running)
+  if [ "${live:-1}" -eq 0 ]; then
+    say "لقيت قفل قديم ومفيش نسخة شغالة — بمسحه وباخده"
+    api DELETE "/git/refs/heads/maawa-lock" > /dev/null
+    sleep 2
+    if try_lock; then echo locked; return; fi
+  fi
+  echo busy
+}
+
+release_lock() { api DELETE "/git/refs/heads/maawa-lock" > /dev/null; }
+
+case "$PHASE" in
+lock)
+  res=$(take_lock)
+  if [ "$res" = "locked" ]; then
+    say "خدت القفل (نسخة $GITHUB_RUN_ID)"
+  else
+    say "نسخة تانية ماسكة القفل — بقف فورًا ومش بشغّل حاجة"
+  fi
+  echo "$res"
+  ;;
+
+unlock)
+  release_lock
+  say "سيبت القفل"
   ;;
 
 run)

@@ -12,7 +12,7 @@ on:
 
 permissions:
   actions: write
-  contents: read
+  contents: write
 
 jobs:
   maawa:
@@ -21,22 +21,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: هل فيه نسخة شغالة؟
-        id: guard
-        if: ${{ !inputs.handoff }}
+      - name: خد القفل
+        id: lock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          out=$(bash job/run_job.sh guard)
-          echo "$out"
-          if [ "$out" = "skip" ]; then
-            echo "skip=1" >> "$GITHUB_OUTPUT"
-          else
+          res=$(bash job/run_job.sh lock)
+          echo "$res"
+          if [ "$res" = "locked" ]; then
             echo "skip=0" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=1" >> "$GITHUB_OUTPUT"
           fi
 
       - name: رجّع الحالة
-        if: steps.guard.outputs.skip != '1'
+        if: steps.lock.outputs.skip != '1'
         uses: actions/cache/restore@v4
         with:
           path: state.tar.gz
@@ -45,7 +44,7 @@ jobs:
             maawa-state-
 
       - name: شغّل مأوى
-        if: steps.guard.outputs.skip != '1'
+        if: steps.lock.outputs.skip != '1'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MAAWA_TG_TOKEN: ${{ secrets.MAAWA_TG_TOKEN }}
@@ -56,14 +55,20 @@ jobs:
         run: bash job/run_job.sh run
 
       - name: احفظ الحالة
-        if: always() && steps.guard.outputs.skip != '1'
+        if: always() && steps.lock.outputs.skip != '1'
         uses: actions/cache/save@v4
         with:
           path: state.tar.gz
           key: maawa-state-${{ github.run_id }}
 
+      - name: سيب القفل
+        if: always() && steps.lock.outputs.skip != '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash job/run_job.sh unlock
+
       - name: سلّم للنسخة اللي بعدها
-        if: success() && steps.guard.outputs.skip != '1'
+        if: success() && steps.lock.outputs.skip != '1'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash job/run_job.sh handoff
