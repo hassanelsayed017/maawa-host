@@ -1,0 +1,53 @@
+name: diag
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: runtimes exactly as the bot reports them
+        run: |
+          python3 - <<'PY'
+          import sys
+          sys.path.insert(0, '.')
+          from maawa import runtime
+          lines = ["اللغات على السيرفر ده:", ""]
+          for name, (ok, version) in runtime.probe_all().items():
+              label = runtime.LABELS.get(name, name)
+              lines.append(f"{'✅' if ok else '❌'} {label} — {version}")
+          print("\n".join(lines))
+          PY
+
+      - name: token identity
+        env:
+          T: ${{ secrets.MAAWA_TG_TOKEN }}
+        run: |
+          curl -sS "https://api.telegram.org/bot$T/getMe" | jq -c '.ok, .result.username, .result.first_name'
+
+      - name: restore the state cache
+        uses: actions/cache/restore@v4
+        with:
+          path: state.tar.gz
+          key: diag-${{ github.run_id }}
+          restore-keys: maawa-state-
+
+      - name: what the saved state holds
+        run: |
+          if [ -f state.tar.gz ]; then tar -xzf state.tar.gz; echo "state extracted"; else echo "no state cache found"; fi
+          ls -la data 2>/dev/null | head -5 || true
+          python3 - <<'PY'
+          import sqlite3, os
+          p = 'data/maawa.db'
+          if not os.path.exists(p):
+              print("no db in the restored state")
+              raise SystemExit
+          c = sqlite3.connect(p)
+          print("bots:", c.execute("select id,slug,name,runtime,desired,status,crash_count,created_at from bots").fetchall())
+          print("kv:", c.execute("select key,value from kv").fetchall())
+          PY
