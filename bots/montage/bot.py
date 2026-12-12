@@ -26,7 +26,7 @@ if "%s" in API:
     API = API % TOKEN
 if "%s" in FILE_API:
     FILE_API = FILE_API % TOKEN
-WORK = os.path.join(BASE, "work")
+WORK = os.environ.get("MONTAGE_WORK") or os.path.join(BASE, "work")
 LOGS = os.path.join(BASE, "logs")
 STATE_FILE = os.path.join(BASE, "state.json")
 HEARTBEAT = os.path.join(LOGS, "heartbeat")

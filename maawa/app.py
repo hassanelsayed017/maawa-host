@@ -737,6 +737,10 @@ def main() -> int:
         )
         return 2
     cfg.prepare()
+    from .health import ffmpeg_version, start as start_health
+
+    print(f"ffmpeg: {ffmpeg_version()}", flush=True)
+    start_health(cfg.db_path)
     store = Store(cfg.db_path)
     tg = Telegram(cfg.token, cfg.tg_base)
     manager = Manager(cfg, store, notify=lambda text: None)

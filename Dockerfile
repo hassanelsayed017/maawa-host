@@ -24,11 +24,14 @@ COPY . .
 
 # الحالة (قاعدة البيانات + مجلدات البوتات) في مكان واحد، والفوليوم عليه
 ENV MAAWA_DATA=/data \
+    MONTAGE_WORK=/tmp/montage \
+    PORT=8080 \
     PYTHONUNBUFFERED=1 \
     PYTHONIOENCODING=utf-8
 
 RUN mkdir -p /data && useradd -r -m -u 10001 maawa && chown -R maawa:maawa /data /app
 USER maawa
+EXPOSE 8080
 VOLUME ["/data"]
 
 # مأوى هو العملية الأساسية، في المقدمة، وبيموت مع الحاوية

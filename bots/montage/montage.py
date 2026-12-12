@@ -955,7 +955,7 @@ def burn_subs(video, srt, out, fontsize=None, margin_v=None):
     if "-->" not in text:
         raise MontageError("الملف ده مفيهوش ترجمة (محتاج srt فيه -->)")
     here = os.path.dirname(os.path.abspath(__file__))
-    work = os.path.join(here, "work", "_subs")
+    work = os.path.join(os.environ.get("MONTAGE_WORK") or os.path.join(here, "work"), "_subs")
     os.makedirs(work, exist_ok=True)
     clean = os.path.join(work, "sub_%d.srt" % int(abs(hash(text)) % 10 ** 9))
     with open(clean, "w", encoding="utf-8") as f:
