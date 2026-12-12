@@ -1,17 +1,49 @@
 #!/usr/bin/env bash
-# مأوى على GitHub Actions — بيشغّل المشرف جوه الـjob، وبيسلّمه للي بعده قبل ما الوقت يخلص.
+# مأوى على GitHub Actions — بيشغّل الخدمات (المشرف + أي بوت تاني في الريبو)،
+# بيفضل يراقبها ويرجّعها لو وقعت، وبيسلّم النسخة اللي بعدها قبل ما الـ6 ساعات يخلصوا.
 set -uo pipefail
 
 PHASE="${1:-run}"
 RUN_SECONDS="${RUN_SECONDS:-19800}"      # 5 ساعات و 30 دقيقة (الحد 6 ساعات)
 WORKFLOW="maawa.yml"
 REPO="${GITHUB_REPOSITORY:-}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 say() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
 count_runs() {  # $1 = status (in_progress / queued)
   gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?status=$1&per_page=100" \
      --jq "[.workflow_runs[] | select(.id != ${GITHUB_RUN_ID:-0})] | length" 2>/dev/null || echo 0
+}
+
+# الخدمات: اسم -> دالة التشغيل
+declare -A PIDS=()
+
+svc_supervisor() { cd "$ROOT" && exec python3 run.py; }
+svc_montage()    { cd "$ROOT/montage" && exec bash start.sh; }
+
+SERVICES=(supervisor)
+[ -f "$ROOT/montage/start.sh" ] && SERVICES+=(montage)
+
+start_service() {
+  local name="$1"
+  ( "svc_$name" ) >> "$ROOT/$name.out" 2>&1 &
+  PIDS[$name]=$!
+  say "$name اشتغل — pid ${PIDS[$name]}"
+}
+
+stop_services() {
+  local name
+  for name in "${!PIDS[@]}"; do
+    kill -TERM "${PIDS[$name]}" 2>/dev/null
+  done
+  for _ in $(seq 1 30); do
+    local alive=0
+    for name in "${!PIDS[@]}"; do kill -0 "${PIDS[$name]}" 2>/dev/null && alive=1; done
+    [ "$alive" -eq 0 ] && break
+    sleep 1
+  done
+  for name in "${!PIDS[@]}"; do kill -KILL "${PIDS[$name]}" 2>/dev/null; done
 }
 
 case "$PHASE" in
@@ -37,42 +69,48 @@ run)
     done
   fi
 
-  if [ -f state.tar.gz ]; then
-    tar -xzf state.tar.gz && say "رجّعت حالة آخر نسخة" || say "الحالة القديمة مش سليمة"
+  if [ -f "$ROOT/state.tar.gz" ]; then
+    tar -xzf "$ROOT/state.tar.gz" -C "$ROOT" && say "رجّعت حالة آخر نسخة" || say "الحالة القديمة مش سليمة"
   else
     say "مفيش حالة قديمة — أول تشغيل"
   fi
-  mkdir -p data
+  mkdir -p "$ROOT/data"
 
   if [ -z "${MAAWA_TG_TOKEN:-}" ] || [ -z "${MAAWA_OWNER_ID:-}" ]; then
     say "ناقص MAAWA_TG_TOKEN أو MAAWA_OWNER_ID في Secrets"
     exit 1
   fi
   umask 077
-  printf 'MAAWA_TG_TOKEN=%s\nMAAWA_OWNER_ID=%s\n' "$MAAWA_TG_TOKEN" "$MAAWA_OWNER_ID" > .env
+  printf 'MAAWA_TG_TOKEN=%s\nMAAWA_OWNER_ID=%s\n' "$MAAWA_TG_TOKEN" "$MAAWA_OWNER_ID" > "$ROOT/.env"
 
-  python3 run.py >> maawa.out 2>&1 &
-  SUP=$!
-  say "المشرف اشتغل — pid $SUP"
+  if [ -f "$ROOT/montage/requirements.txt" ]; then
+    say "بتثبيت متطلبات مونتاج"
+    python3 -m pip install --quiet --disable-pip-version-check -r "$ROOT/montage/requirements.txt" \
+      || say "تحذير: تثبيت المتطلبات فشل — مونتاج ممكن ما يقدرش يقوم"
+  fi
+
+  for name in "${SERVICES[@]}"; do start_service "$name"; done
 
   deadline=$(( $(date +%s) + RUN_SECONDS ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
-    if ! kill -0 "$SUP" 2>/dev/null; then
-      say "المشرف وقع — بعدو من جديد"
-      python3 run.py >> maawa.out 2>&1 &
-      SUP=$!
-    fi
+    for name in "${SERVICES[@]}"; do
+      if ! kill -0 "${PIDS[$name]}" 2>/dev/null; then
+        say "$name وقع — بعدو من جديد"
+        start_service "$name"
+      fi
+    done
     sleep 15
   done
 
-  say "الوقت خلص — بقفل المشرف"
-  kill -TERM "$SUP" 2>/dev/null
-  for _ in $(seq 1 30); do kill -0 "$SUP" 2>/dev/null || break; sleep 1; done
-  kill -KILL "$SUP" 2>/dev/null
+  say "الوقت خلص — بقفل الخدمات"
+  stop_services
 
   say "بحفظ الحالة"
-  tar -czf state.tar.gz data 2>/dev/null || { say "فشل الحفظ"; exit 1; }
-  say "حجم الحالة: $(du -h state.tar.gz | cut -f1)"
+  tar -czf "$ROOT/state.tar.gz" -C "$ROOT" \
+      --exclude='montage/work' --exclude='data/tmp' \
+      data montage/state.json montage/logs 2>/dev/null \
+    || tar -czf "$ROOT/state.tar.gz" -C "$ROOT" data
+  say "حجم الحالة: $(du -h "$ROOT/state.tar.gz" | cut -f1)"
   ;;
 
 handoff)

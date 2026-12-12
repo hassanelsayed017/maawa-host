@@ -4,3 +4,8 @@ state.tar.gz
 maawa.out
 __pycache__/
 *.pyc
+montage/work/
+montage/logs/
+montage/state.json
+montage/token.txt
+montage.out
