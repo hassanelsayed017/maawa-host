@@ -63,7 +63,7 @@ jobs:
           key: maawa-state-${{ github.run_id }}
 
       - name: سلّم للنسخة اللي بعدها
-        if: always() && steps.guard.outputs.skip != '1'
+        if: success() && steps.guard.outputs.skip != '1'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash job/run_job.sh handoff
