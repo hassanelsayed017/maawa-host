@@ -46,6 +46,7 @@ class FakeTG:
         self._update_id = 1
         self._msg_id = 500
         self._file_seq = 1
+        self.conflict_next = 0
         fake = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -83,7 +84,11 @@ class FakeTG:
                     return
                 method = parsed.path.strip("/").split("/")[-1]
                 params = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
-                self._json({"ok": True, "result": fake.handle(method, params, b"")})
+                res = fake.handle(method, params, b"")
+                if isinstance(res, tuple) and res and res[0] == "err":
+                    self._json(res[1], res[2])
+                else:
+                    self._json({"ok": True, "result": res})
 
             def do_POST(self):
                 method = self.path.strip("/").split("/")[-1]
@@ -123,6 +128,11 @@ class FakeTG:
             if method == "getMe":
                 return {"id": 1, "is_bot": True, "username": "montage_test_bot"}
             if method == "getUpdates":
+                if self.conflict_next > 0:
+                    self.conflict_next -= 1
+                    return ("err", {"ok": False, "error_code": 409,
+                                    "description": "Conflict: terminated by other getUpdates"},
+                            409)
                 off = int(params.get("offset") or 0)
                 ready = [u for u in self.updates if u["update_id"] >= off]
                 if not ready:
@@ -225,12 +235,24 @@ def main():
                     ignore=shutil.ignore_patterns("work", "logs", "state.json",
                                                   "__pycache__", "token.txt"))
     tg = FakeTG()
+    workdir = os.path.join(tmp, "montage-work")          # زي MONTAGE_WORK=/tmp/montage
+    tmpdir = os.path.join(tmp, "tmp")
+    os.makedirs(workdir, exist_ok=True)
+    os.makedirs(tmpdir, exist_ok=True)
     env = dict(os.environ, MONTAGE_TOKEN="t0k",
                MONTAGE_API=tg.base + "/bot" + "t0k" + "/",
-               MONTAGE_FILE_API=tg.base + "/file/")
-    proc = subprocess.Popen([sys.executable, os.path.join(botdir, "bot.py")],
-                            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True)
+               MONTAGE_FILE_API=tg.base + "/file/",
+               MONTAGE_WORK=workdir, TMPDIR=tmpdir)
+
+    def start_bot():
+        # نفس شكل المشرف: cwd = مجلد البوت، وحد حجم ملف 64 ميجا (RLIMIT_FSIZE)
+        return subprocess.Popen(
+            ["bash", "-c", "ulimit -f 65536 2>/dev/null; exec %s %s"
+             % (sys.executable, os.path.join(botdir, "bot.py"))],
+            cwd=botdir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True)
+
+    proc = start_bot()
     try:
         time.sleep(1.5)
 
@@ -324,6 +346,29 @@ def main():
         tg.push_text("2", chat_id=109)
         t = tg.wait_new(n1, "محتاجة فيديو", timeout=40)
         check("عملية محتاجة فيديو على صوت: رسالة واضحة", bool(t), "مردش")
+        # 10) السيرفر بيعيد التشغيل: مجلد الملفات المؤقت بيتمسح والملف لازم يرجع
+        tg.push_document("v5.mp4", open(media["video"], "rb").read(), chat_id=111)
+        tg.wait_text("استلمت", timeout=20)
+        proc.terminate()
+        proc.wait(timeout=10)
+        shutil.rmtree(workdir, ignore_errors=True)      # زي ما /tmp بيتمسح مع إعادة النشر
+        os.makedirs(workdir, exist_ok=True)
+        proc = start_bot()
+        time.sleep(2)
+        n0 = len(tg.methods())
+        tg.push_text("🔃 تدوير الفيديو", chat_id=111)
+        tg.wait_new(n0, "كام درجة", timeout=25)
+        n1 = len(tg.methods())
+        tg.push_text("90", chat_id=111)
+        t = tg.wait_new(n1, "اتلف 90 درجة", timeout=90)
+        check("بعد إعادة تشغيل السيرفر: نزّل الملف تاني واشتغل عليه",
+              bool(t) and "sendVideo" in tg.methods()[n1:], t[:60] or "مبعتش فيديو")
+
+        # 11) 409 (نسخة تانية بتسحب نفس التوكن) لازم يتسجل في اللوج
+        tg.conflict_next = 3
+        time.sleep(3)
+        tg.push_text("❓ مساعدة", chat_id=112)
+        tg.wait_new(len(tg.methods()), "قص مقطع", timeout=20)
     finally:
         proc.terminate()
         try:
@@ -332,6 +377,8 @@ def main():
             proc.kill()
             out = ""
         tg.stop()
+        check("تحذير 409 (نسخة تانية) بيتسجل في اللوج", "409" in (out or ""),
+              "مفيش تحذير في اللوج")
         if [r for r in RESULTS if not r[1]]:
             print("\n--- آخر مخرجات البوت ---")
             print("\n".join((out or "").strip().splitlines()[-20:]))

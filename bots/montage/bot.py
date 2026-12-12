@@ -127,6 +127,7 @@ HELP = """أهلاً 👋
 S = {}
 LOCK = threading.Lock()
 JOBS = queue.Queue()
+last_conflict = [0.0]
 
 
 def log(*a):
@@ -254,6 +255,14 @@ def download(file_id, cid, suffix):
         with open(dest, "wb") as f:
             for chunk in r.iter_content(1 << 16):
                 f.write(chunk)
+    got = os.path.getsize(dest)
+    if got <= 0:
+        os.remove(dest)
+        return None, "الملف نزل فاضي، جرّب تبعته تاني."
+    if size and got < size:
+        os.remove(dest)
+        return None, ("الملف نزل ناقص (%s من %s) — يمكن النت قطع. ابعته تاني."
+                      % (M.human_size(got), M.human_size(size)))
     return dest, None
 
 
@@ -358,6 +367,36 @@ def parse_number(text):
     return float(m.group(0))
 
 
+def ensure_files(cid, st):
+    """السيرفر بيعيد التشغيل ومجلد الملفات المؤقت بيتمسح: نرجّع اللي نقدر نرجّعه.
+
+    بيرجّع عدد الملفات اللي ضاعت ومقدرناش نرجّعها.
+    """
+    kept, lost = [], 0
+    for f in st["files"]:
+        try:
+            if os.path.exists(f["path"]) and os.path.getsize(f["path"]) > 0:
+                kept.append(f)
+                continue
+        except OSError:
+            pass
+        fid = f.get("file_id")
+        if fid:                                   # ننزّله من تيليجرام تاني
+            path, err = download(fid, cid, os.path.splitext(f["path"])[1] or ".bin")
+            if path:
+                f["path"] = path
+                f["info"] = describe(path, f.get("kind"))
+                kept.append(f)
+                log("re-downloaded", cid, os.path.basename(path))
+                continue
+            log("re-download failed", cid, str(err)[:120])
+        lost += 1
+    if lost or len(kept) != len(st["files"]):
+        st["files"] = kept
+        save_state()
+    return lost
+
+
 def pick_video(files):
     return next((f for f in files if f["kind"] == "video"), None)
 
@@ -392,6 +431,13 @@ def info_text(path):
 
 def run_job(cid, action, params):
     st = chat_state(cid)
+    if action != "link":
+        lost = ensure_files(cid, st)
+        if lost:
+            send(cid, "ملف كان مستني على السيرفر وضاع (السيرفر بيعيد التشغيل وبيمسح "
+                      "الملفات المؤقتة). ابعته تاني وأنا هكمّل.")
+            if not st["files"]:
+                return
     files = [f["path"] for f in st["files"]]
     outdir = os.path.join(WORK, str(cid))
     os.makedirs(outdir, exist_ok=True)
@@ -592,6 +638,9 @@ def worker():
 
 def ask(cid, action, st):
     """بيطلب المتغيرات اللي العملية محتاجاها، أو يبدأ على طول."""
+    if st["files"] and ensure_files(cid, st) and not st["files"]:
+        send(cid, "الملف اللي كان مستني ضاع من السيرفر (إعادة تشغيل). ابعته تاني.")
+        return
     if action == "cut":
         st["pending"] = "cut"
         send(cid, "من - إلى؟ مثال: 0:10 - 0:45 أو 10-45 (بالثواني)")
@@ -776,8 +825,9 @@ def on_params(cid, text, st):
         send(cid, str(e))
 
 
-def add_file(cid, st, path, kind, note=""):
-    st["files"].append({"path": path, "kind": kind, "info": describe(path, kind)})
+def add_file(cid, st, path, kind, note="", file_id=None):
+    st["files"].append({"path": path, "kind": kind, "info": describe(path, kind),
+                        "file_id": file_id})
     save_state()
     n = len(st["files"])
     head = "استلمت: %s" % describe(path, kind)
@@ -814,7 +864,7 @@ def on_file(cid, msg, st):
         send(cid, err)
         return True
     kind = kind_of(path)
-    add_file(cid, st, path, kind)
+    add_file(cid, st, path, kind, file_id=f.get("file_id"))
     pend = st["pending"]
     if pend and pend.startswith("audio_"):
         action = pend.split("_", 1)[1]
@@ -889,6 +939,7 @@ def main():
     load_state()
     threading.Thread(target=worker, daemon=True).start()
     log("montage v4:", "كشف التكرار، صوت في الآخر، ترجمة، دمج صوت/فيديو، لينك")
+    log("work dir:", WORK, "| state:", STATE_FILE, "| base:", BASE)
     me = call("getMe")
     log("bot up:", json.dumps(me.get("result", {}), ensure_ascii=False))
     offset = None
@@ -901,6 +952,18 @@ def main():
             r = requests.get(API + "getUpdates", params=params, timeout=70).json()
             with open(HEARTBEAT, "w") as f:
                 f.write(str(int(time.time())))
+            if not r.get("ok"):
+                code = r.get("error_code")
+                if code == 409:
+                    now = time.time()
+                    if now - last_conflict[0] > 60:
+                        last_conflict[0] = now
+                        log("⚠️ 409: في نسخة تانية من البوت شغالة بنفس التوكن — "
+                            "تيليجرام بيوزّع الرسايل بينهم. لازم تفضل نسخة واحدة بس.")
+                else:
+                    log("poll not ok", str(r)[:200])
+                time.sleep(1)
+                continue
             fails = 0
             for upd in r.get("result", []):
                 offset = upd["update_id"] + 1
