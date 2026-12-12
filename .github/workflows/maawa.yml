@@ -7,8 +7,6 @@ on:
         description: "النسخة اللي قبلها هي اللي بعتتها"
         type: boolean
         default: false
-  schedule:
-    - cron: "*/30 * * * *"
 
 permissions:
   actions: write
@@ -34,15 +32,6 @@ jobs:
             echo "skip=1" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: رجّع الحالة
-        if: steps.lock.outputs.skip != '1'
-        uses: actions/cache/restore@v4
-        with:
-          path: state.tar.gz
-          key: maawa-state-${{ github.run_id }}
-          restore-keys: |
-            maawa-state-
-
       - name: شغّل مأوى
         if: steps.lock.outputs.skip != '1'
         env:
@@ -54,21 +43,9 @@ jobs:
           RUN_SECONDS: ${{ vars.MAAWA_RUN_SECONDS || '19800' }}
         run: bash job/run_job.sh run
 
-      - name: احفظ الحالة
-        if: always() && steps.lock.outputs.skip != '1'
-        uses: actions/cache/save@v4
-        with:
-          path: state.tar.gz
-          key: maawa-state-${{ github.run_id }}
-
       - name: سيب القفل
         if: always() && steps.lock.outputs.skip != '1'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash job/run_job.sh unlock
 
-      - name: سلّم للنسخة اللي بعدها
-        if: success() && steps.lock.outputs.skip != '1'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash job/run_job.sh handoff
