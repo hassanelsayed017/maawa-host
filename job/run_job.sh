@@ -91,6 +91,18 @@ run)
 
   for name in "${SERVICES[@]}"; do start_service "$name"; done
 
+  # فحص بداية: نستنى شوية ونتأكد إن كل خدمة طلعت فعلًا ووصلت لتيليجرام
+  sleep 25
+  for name in "${SERVICES[@]}"; do
+    say "--- أول سطور $name.out"
+    tail -n 6 "$ROOT/$name.out" 2>/dev/null || say "(مفيش مخرجات)"
+    if grep -qiE 'bot up|polling' "$ROOT/$name.out" 2>/dev/null; then
+      say "$name وصل لتيليجرام ✅"
+    else
+      say "$name لسه ما وصلش — شوف السطور فوق ⚠️"
+    fi
+  done
+
   deadline=$(( $(date +%s) + RUN_SECONDS ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
     for name in "${SERVICES[@]}"; do
@@ -104,6 +116,11 @@ run)
 
   say "الوقت خلص — بقفل الخدمات"
   stop_services
+
+  for name in "${SERVICES[@]}"; do
+    say "--- آخر سطور $name.out"
+    tail -n 15 "$ROOT/$name.out" 2>/dev/null || true
+  done
 
   say "بحفظ الحالة"
   tar -czf "$ROOT/state.tar.gz" -C "$ROOT" \
